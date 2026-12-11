@@ -1,0 +1,263 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+  <title>CapCut Pro Lite - Video Editor</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <style>
+    body { background:#0a0a0a; color:#fff; font-family:system-ui,sans-serif; }
+    .panel { background:#161616; border-radius:12px; }
+    .timeline-track { background:#1e1e1e; height:48px; border-radius:6px; position:relative; overflow:hidden; }
+    .clip { position:absolute; top:4px; height:40px; background:#00c2ff; border-radius:4px; cursor:pointer; opacity:0.85; }
+    .clip.active { outline:2px solid #fff; }
+    input[type=range] { accent-color:#00c2ff; }
+    .aspect-btn.active { background:#00c2ff; color:#000; }
+  </style>
+</head>
+<body class="min-h-screen flex flex-col">
+  <header class="bg-black border-b border-gray-800 px-4 py-3 flex items-center justify-between sticky top-0 z-50">
+    <h1 class="text-lg font-bold">CapCut <span class="text-cyan-400">Pro</span></h1>
+    <div class="flex gap-2">
+      <button id="ratioBtn" class="text-xs bg-gray-800 px-3 py-1 rounded">9:16</button>
+      <button id="exportBtn" class="bg-cyan-500 text-black font-semibold px-4 py-1.5 rounded-lg text-sm" disabled>Export</button>
+    </div>
+  </header>
+
+  <main class="flex-1 p-3 max-w-md mx-auto w-full space-y-3">
+    <!-- Upload -->
+    <div id="uploadArea" class="panel p-8 text-center border-2 border-dashed border-gray-700">
+      <input type="file" id="fileInput" accept="video/*" multiple class="hidden">
+      <p class="text-gray-400 mb-3">Thêm video</p>
+      <button onclick="document.getElementById('fileInput').click()" class="bg-cyan-500 text-black px-6 py-2.5 rounded-lg font-semibold">Chọn video</button>
+    </div>
+
+    <!-- Editor -->
+    <div id="editor" class="hidden space-y-3">
+      <!-- Preview -->
+      <div id="previewWrap" class="relative bg-black rounded-xl overflow-hidden mx-auto" style="aspect-ratio:9/16; max-height:55vh; width:100%;">
+        <video id="video" class="w-full h-full object-contain" playsinline></video>
+        <div id="textOverlay" class="absolute text-white font-bold text-center pointer-events-none drop-shadow-lg" style="display:none; left:50%; top:40%; transform:translate(-50%,-50%); max-width:90%;"></div>
+      </div>
+
+      <!-- Aspect -->
+      <div class="flex gap-2 justify-center">
+        <button class="aspect-btn active px-3 py-1 rounded text-xs" data-ratio="9/16">9:16</button>
+        <button class="aspect-btn px-3 py-1 rounded text-xs bg-gray-800" data-ratio="16/9">16:9</button>
+        <button class="aspect-btn px-3 py-1 rounded text-xs bg-gray-800" data-ratio="1/1">1:1</button>
+      </div>
+
+      <!-- Timeline -->
+      <div class="panel p-3">
+        <div class="text-xs text-gray-400 mb-1 flex justify-between">
+          <span id="timeCur">0:00</span>
+          <span id="timeDur">0:00</span>
+        </div>
+        <div id="timeline" class="timeline-track"></div>
+        <div class="flex gap-2 mt-2">
+          <button id="splitBtn" class="flex-1 bg-gray-700 py-2 rounded text-sm">Cắt</button>
+          <button id="delBtn" class="flex-1 bg-red-700 py-2 rounded text-sm">Xóa clip</button>
+        </div>
+      </div>
+
+      <!-- Tools -->
+      <div class="panel p-4 space-y-3">
+        <div>
+          <label class="text-xs text-gray-400">Text</label>
+          <input id="textIn" type="text" placeholder="Thêm chữ..." class="w-full mt-1 bg-gray-800 rounded px-3 py-2 text-sm">
+        </div>
+        <div class="grid grid-cols-2 gap-2">
+          <div>
+            <label class="text-xs text-gray-400">Cỡ chữ</label>
+            <input id="fs" type="range" min="16" max="64" value="28" class="w-full">
+          </div>
+          <div>
+            <label class="text-xs text-gray-400">Tốc độ</label>
+            <input id="spd" type="range" min="0.5" max="2" step="0.1" value="1" class="w-full">
+          </div>
+        </div>
+        <div>
+          <label class="text-xs text-gray-400">Filter</label>
+          <select id="filter" class="w-full mt-1 bg-gray-800 rounded px-3 py-2 text-sm">
+            <option value="none">Không</option>
+            <option value="grayscale">Đen trắng</option>
+            <option value="sepia">Sepia</option>
+            <option value="bright">Sáng</option>
+            <option value="contrast">Tương phản</option>
+          </select>
+        </div>
+        <div class="text-center text-xs text-gray-500" id="spdLabel">Tốc độ: 1x</div>
+      </div>
+    </div>
+  </main>
+
+  <div id="status" class="fixed bottom-4 left-4 right-4 bg-black/90 text-center py-2 rounded-lg text-sm hidden"></div>
+
+  <script src="https://unpkg.com/@ffmpeg/ffmpeg@0.12.10/dist/umd/ffmpeg.js"></script>
+  <script src="https://unpkg.com/@ffmpeg/util@0.12.1/dist/umd/index.js"></script>
+  <script>
+    const { FFmpeg } = FFmpegWASM;
+    const { fetchFile, toBlobURL } = FFmpegUtil;
+    let ffmpeg = null;
+    let clips = [];
+    let currentClip = null;
+    let playhead = 0;
+
+    const video = document.getElementById('video');
+    const fileInput = document.getElementById('fileInput');
+    const editor = document.getElementById('editor');
+    const uploadArea = document.getElementById('uploadArea');
+    const exportBtn = document.getElementById('exportBtn');
+    const statusEl = document.getElementById('status');
+    const timeline = document.getElementById('timeline');
+    const textOverlay = document.getElementById('textOverlay');
+    const textIn = document.getElementById('textIn');
+    const fs = document.getElementById('fs');
+    const spd = document.getElementById('spd');
+    const spdLabel = document.getElementById('spdLabel');
+    const filterSel = document.getElementById('filter');
+    const previewWrap = document.getElementById('previewWrap');
+
+    function showStatus(m){ statusEl.textContent=m; statusEl.classList.remove('hidden'); }
+    function hideStatus(){ statusEl.classList.add('hidden'); }
+    function fmt(s){ const m=Math.floor(s/60), sec=Math.floor(s%60); return `${m}:${sec.toString().padStart(2,'0')}`; }
+
+    fileInput.onchange = async e => {
+      for (const file of e.target.files) {
+        const url = URL.createObjectURL(file);
+        const v = document.createElement('video');
+        v.src = url;
+        await new Promise(r => v.onloadedmetadata = r);
+        clips.push({ file, start:0, end:v.duration, duration:v.duration, id:Date.now()+Math.random(), url });
+      }
+      if (clips.length) {
+        uploadArea.classList.add('hidden');
+        editor.classList.remove('hidden');
+        exportBtn.disabled = false;
+        selectClip(clips[0]);
+        renderTimeline();
+      }
+    };
+
+    function selectClip(c) {
+      currentClip = c;
+      video.src = c.url;
+      video.currentTime = c.start;
+      document.getElementById('timeDur').textContent = fmt(c.duration);
+      updateOverlay();
+    }
+
+    function renderTimeline() {
+      timeline.innerHTML = '';
+      let total = clips.reduce((a,c)=>a+(c.end-c.start),0) || 1;
+      let left = 0;
+      clips.forEach(c => {
+        const w = ((c.end-c.start)/total)*100;
+        const el = document.createElement('div');
+        el.className = 'clip' + (c===currentClip?' active':'');
+        el.style.left = left+'%';
+        el.style.width = w+'%';
+        el.onclick = () => { selectClip(c); renderTimeline(); };
+        timeline.appendChild(el);
+        left += w;
+      });
+    }
+
+    video.ontimeupdate = () => {
+      document.getElementById('timeCur').textContent = fmt(video.currentTime);
+    };
+
+    document.getElementById('splitBtn').onclick = () => {
+      if (!currentClip) return;
+      const t = video.currentTime;
+      if (t <= currentClip.start+0.1 || t >= currentClip.end-0.1) return;
+      const idx = clips.indexOf(currentClip);
+      const right = {...currentClip, start:t, id:Date.now()};
+      currentClip.end = t;
+      clips.splice(idx+1, 0, right);
+      renderTimeline();
+    };
+
+    document.getElementById('delBtn').onclick = () => {
+      if (!currentClip) return;
+      clips = clips.filter(c=>c!==currentClip);
+      if (clips.length) selectClip(clips[0]);
+      else { editor.classList.add('hidden'); uploadArea.classList.remove('hidden'); }
+      renderTimeline();
+    };
+
+    function updateOverlay() {
+      const t = textIn.value.trim();
+      if (t) {
+        textOverlay.textContent = t;
+        textOverlay.style.fontSize = fs.value+'px';
+        textOverlay.style.display = 'block';
+      } else textOverlay.style.display = 'none';
+      const f = filterSel.value;
+      video.style.filter = f==='none'?'':f==='grayscale'?'grayscale(1)':f==='sepia'?'sepia(0.8)':f==='bright'?'brightness(1.3)':'contrast(1.4)';
+    }
+    textIn.oninput = updateOverlay;
+    fs.oninput = updateOverlay;
+    filterSel.onchange = updateOverlay;
+    spd.oninput = () => {
+      video.playbackRate = parseFloat(spd.value);
+      spdLabel.textContent = `Tốc độ: ${spd.value}x`;
+    };
+
+    document.querySelectorAll('.aspect-btn').forEach(btn => {
+      btn.onclick = () => {
+        document.querySelectorAll('.aspect-btn').forEach(b=>b.classList.remove('active','bg-cyan-500','text-black'));
+        btn.classList.add('active');
+        const r = btn.dataset.ratio;
+        previewWrap.style.aspectRatio = r;
+        document.getElementById('ratioBtn').textContent = r.replace('/',' : ');
+      };
+    });
+
+    exportBtn.onclick = async () => {
+      if (!clips.length) return;
+      exportBtn.disabled = true;
+      showStatus('Đang tải FFmpeg...');
+      try {
+        if (!ffmpeg) {
+          ffmpeg = new FFmpeg();
+          const base = 'https://unpkg.com/@ffmpeg/core@0.12.6/dist/umd';
+          await ffmpeg.load({
+            coreURL: await toBlobURL(`${base}/ffmpeg-core.js`,'text/javascript'),
+            wasmURL: await toBlobURL(`${base}/ffmpeg-core.wasm`,'application/wasm'),
+          });
+        }
+        showStatus('Đang xử lý...');
+        const c = clips[0];
+        await ffmpeg.writeFile('in.mp4', await fetchFile(c.file));
+        const dur = c.end - c.start;
+        const args = ['-ss', c.start.toFixed(2), '-i','in.mp4','-t',dur.toFixed(2),
+          '-c:v','libx264','-preset','ultrafast','-crf','22','-c:a','aac','-movflags','+faststart'];
+        if (parseFloat(spd.value)!==1) {
+          args.push('-filter:v',`setpts=${1/parseFloat(spd.value)}*PTS`);
+          args.push('-filter:a',`atempo=${spd.value}`);
+        }
+        const f = filterSel.value;
+        if (f!=='none') {
+          const vf = f==='grayscale'?'hue=s=0':f==='sepia'?'colorchannelmixer=.393:.769:.189:0:.349:.686:.168:0:.272:.534:.131':f==='bright'?'eq=brightness=0.1':'eq=contrast=1.3';
+          args.push('-vf', vf);
+        }
+        args.push('out.mp4');
+        await ffmpeg.exec(args);
+        const data = await ffmpeg.readFile('out.mp4');
+        const blob = new Blob([data.buffer],{type:'video/mp4'});
+        const a = document.createElement('a');
+        a.href = URL.createObjectURL(blob);
+        a.download = 'capcut-export.mp4';
+        a.click();
+        showStatus('Export xong!');
+        setTimeout(hideStatus,2000);
+      } catch(e) {
+        showStatus('Lỗi: '+e.message);
+        console.error(e);
+      }
+      exportBtn.disabled = false;
+    };
+  </script>
+</body>
+</html>
